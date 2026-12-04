@@ -1,0 +1,8 @@
+{
+  "version": "v1",
+  "routes": [
+    {"prefix": "/users",  "backend": "user-svc"},
+    {"prefix": "/orders", "backend": "order-svc"},
+    {"prefix": "/",       "backend": "user-svc"}
+  ]
+}

@@ -1,0 +1,21 @@
+services:
+  config-probe:
+    build: .
+    image: configmap-probe:latest
+    container_name: configmap-probe
+    ports:
+      - "8000:8000"
+    environment:
+      # 演示用：模拟 1.2s 的校验耗时，便于观察暂停与 stale 竞态
+      CONFIG_POLL_INTERVAL: "0.2"
+      CONFIG_VALIDATE_DELAY: "1.2"
+      CONFIG_PROJECTED_DIR: /projection
+    volumes:
+      - projection-data:/projection
+      # 配置源与切换工具挂进去，可用 docker compose exec 模拟换 ConfigMap
+      - ./configs:/app/configs:ro
+      - ./tools:/app/tools:ro
+      - ./demo.sh:/app/demo.sh:ro
+
+volumes:
+  projection-data:

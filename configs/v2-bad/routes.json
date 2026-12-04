@@ -1,0 +1,9 @@
+{
+  "version": "v2-bad",
+  "routes": [
+    {"prefix": "/users",   "backend": "user-svc"},
+    {"prefix": "/orders",  "backend": "order-svc"},
+    {"prefix": "/billing", "backend": "billing-svc"},
+    {"prefix": "/",        "backend": "missing-svc"}
+  ]
+}

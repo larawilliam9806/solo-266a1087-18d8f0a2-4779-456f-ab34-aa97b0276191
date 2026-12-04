@@ -1,0 +1,10 @@
+{
+  "version": "v3",
+  "routes": [
+    {"prefix": "/users",   "backend": "user-svc"},
+    {"prefix": "/orders",  "backend": "order-svc"},
+    {"prefix": "/billing", "backend": "billing-svc"},
+    {"prefix": "/pay",     "backend": "pay-svc"},
+    {"prefix": "/",        "backend": "order-svc"}
+  ]
+}

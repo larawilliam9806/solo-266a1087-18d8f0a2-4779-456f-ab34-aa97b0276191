@@ -1,0 +1,9 @@
+{
+  "version": "v3",
+  "backends": [
+    {"id": "user-svc",    "address": "http://10.0.1.11:8080"},
+    {"id": "order-svc",   "address": "http://10.0.1.12:8080"},
+    {"id": "billing-svc", "address": "http://10.0.1.13:8080"},
+    {"id": "pay-svc",     "address": "https://pay.internal.example.com"}
+  ]
+}

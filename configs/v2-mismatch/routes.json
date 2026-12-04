@@ -1,0 +1,6 @@
+{
+  "version": "v9-other",
+  "routes": [
+    {"prefix": "/", "backend": "user-svc"}
+  ]
+}
