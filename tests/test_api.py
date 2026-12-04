@@ -12,6 +12,9 @@ import pytest
 _PROJ = os.path.join(os.path.dirname(__file__), "..", ".tmp-api-projection")
 os.environ["CONFIG_PROJECTED_DIR"] = os.path.abspath(_PROJ)
 os.environ["CONFIG_POLL_INTERVAL"] = "0.05"
+os.environ["CONFIG_ARCHIVE_FILE"] = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", ".tmp-api-archives.jsonl")
+)
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -24,11 +27,16 @@ CONFIGS = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "configs
 @pytest.fixture(scope="module", autouse=True)
 def projection():
     proj = os.path.abspath(_PROJ)
+    archive_file = os.environ["CONFIG_ARCHIVE_FILE"]
     if os.path.exists(proj):
         shutil.rmtree(proj)
+    if os.path.exists(archive_file):
+        os.unlink(archive_file)
     init_projection(proj, os.path.join(CONFIGS, "v1"))
     yield proj
     shutil.rmtree(proj, ignore_errors=True)
+    if os.path.exists(archive_file):
+        os.unlink(archive_file)
 
 
 def _wait_version(client, version, timeout=3.0):
@@ -99,3 +107,42 @@ def test_pause_resume_flow_via_api(projection):
         assert {e["kind"] for e in events} >= {"pause", "resume"}
         # 服务停止后清理后台线程，避免影响其他模块
         store.stop()
+
+
+def test_lookup_archive_roundtrip_via_api(projection):
+    with TestClient(app) as client:
+        _wait_version(client, "v3")  # 前序测试已切到 v3
+        plain = client.get("/config/lookup", params={"path": "/pay/checkout"}).json()
+        assert "archive_id" not in plain
+
+        archived = client.get(
+            "/config/lookup", params={"path": "/pay/checkout", "archive": "true"}
+        ).json()
+        archive_id = archived["archive_id"]
+        assert archived["backend_id"] == plain["backend_id"]
+        assert archived["version"] == plain["version"]
+
+        listing = client.get("/config/archives").json()
+        assert listing["archive"]["enabled"] is True
+        assert listing["archives"][0]["id"] == archive_id
+
+        # 复查：原结果 + 当时/当前两份配置对各路径的匹配
+        review = client.get(
+            f"/config/archives/{archive_id}",
+            params=[("path", "/pay/checkout"), ("path", "/users/9"), ("path", "/users-x")],
+        ).json()
+        assert review["original"]["path"] == "/pay/checkout"
+        assert review["original"]["backend_id"] == plain["backend_id"]
+        assert set(review["archived_config"]) == {"version", "generation"}
+        assert set(review["current_config"]) == {"version", "generation"}
+        assert [item["path"] for item in review["paths"]] == [
+            "/pay/checkout",
+            "/users/9",
+            "/users-x",
+        ]
+        assert review["paths"][0]["archived"]["backend_id"] == "pay-svc"
+        assert review["paths"][1]["current"]["backend_id"] == "user-svc"
+
+        # 未知编号 404；缺少 path 422
+        assert client.get("/config/archives/99999", params={"path": "/users"}).status_code == 404
+        assert client.get(f"/config/archives/{archive_id}").status_code == 422

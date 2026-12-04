@@ -203,3 +203,67 @@ def match_route(routes: list[Route], path: str) -> Route | None:
                 best = route
                 best_len = len(prefix)
     return best
+
+
+def snapshot_of(candidate: Candidate) -> dict:
+    """把当前生效配置拍成不可变快照，供留档与批量复查使用。
+
+    快照按“实际加载的两张表”记录，而不是只记 version：同一版号重新发布
+    （内容已变）时，留档侧仍按当时实际加载的表匹配。
+    """
+    return {
+        "version": candidate.version,
+        "generation": candidate.generation,
+        "loaded_at": candidate.loaded_at,
+        "routes": [
+            {"prefix": route.prefix, "backend": route.backend}
+            for route in candidate.routes
+        ],
+        "backends": [
+            {"id": backend.id, "address": backend.address}
+            for backend in candidate.backends.values()
+        ],
+    }
+
+
+def match_snapshot(config: dict | None, path: str) -> dict:
+    """用一份配置快照（当时留档或当前生效）匹配路径，不读取任何文件。"""
+    if not isinstance(config, dict):
+        return {
+            "available": False,
+            "path": path,
+            "reason": "no active configuration",
+        }
+
+    routes = [
+        Route(prefix=item["prefix"], backend=item["backend"])
+        for item in config.get("routes", [])
+        if isinstance(item, dict)
+        and isinstance(item.get("prefix"), str)
+        and isinstance(item.get("backend"), str)
+    ]
+    backends = {
+        item["id"]: item
+        for item in config.get("backends", [])
+        if isinstance(item, dict) and isinstance(item.get("id"), str)
+    }
+    result = {
+        "available": True,
+        "path": path,
+        "version": config.get("version"),
+        "generation": config.get("generation"),
+    }
+    route = match_route(routes, path)
+    if route is None:
+        result["matched"] = False
+        return result
+    backend = backends.get(route.backend, {})
+    result.update(
+        {
+            "matched": True,
+            "prefix": route.prefix,
+            "backend_id": route.backend,
+            "backend_address": backend.get("address"),
+        }
+    )
+    return result

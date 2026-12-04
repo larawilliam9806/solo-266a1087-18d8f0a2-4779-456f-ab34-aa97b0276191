@@ -17,12 +17,15 @@ import threading
 from datetime import datetime, timezone
 from typing import Optional
 
+from .archive import ArchiveError, LookupArchive
+
 from .models import (
     DATA_LINK,
     Candidate,
     ConfigError,
     load_candidate,
-    match_route,
+    match_snapshot,
+    snapshot_of,
 )
 
 MAX_FAILURES = 20
@@ -67,6 +70,7 @@ class ConfigStore:
         projected_dir: str,
         poll_interval: float = 0.2,
         validate_delay: float = 0.0,
+        archive_path: Optional[str] = None,
     ):
         self.projected_dir = projected_dir
         self.poll_interval = poll_interval
@@ -76,8 +80,13 @@ class ConfigStore:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
+        # 留档只在配置换版/加载时加锁外拍快照，写盘不占用 _lock
+        self._archive = LookupArchive(archive_path) if archive_path else None
+
         self._active: Optional[Candidate] = None
         self._current_generation: Optional[str] = None
+        # 与 _active 同步替换，lookup 与留档都按这一份不可变快照计算
+        self._active_snapshot: Optional[dict] = None
         self._paused = False
         self._failures: list[FailureRecord] = []
         self._events: list[ReloadEvent] = []
@@ -217,6 +226,7 @@ class ConfigStore:
                     }
 
                 self._active = candidate
+                self._active_snapshot = snapshot_of(candidate)
                 self._current_generation = generation
                 self._last_error = None
                 self._record_event(
@@ -279,32 +289,87 @@ class ConfigStore:
     def lookup(self, path: str) -> dict:
         """按请求路径查当前生效版本的后端。校验在后台进行，查询永远看到一致快照。"""
         with self._lock:
-            active = self._active
-            if active is None:
-                return {
-                    "available": False,
-                    "reason": self._last_error or "no active configuration yet",
-                }
-            route = match_route(active.routes, path)
-            if route is None:
-                return {
-                    "available": True,
-                    "matched": False,
-                    "path": path,
-                    "version": active.version,
-                    "generation": active.generation,
-                }
-            backend = active.backends[route.backend]
-            return {
-                "available": True,
-                "matched": True,
-                "path": path,
-                "prefix": route.prefix,
-                "backend_id": backend.id,
-                "backend_address": backend.address,
-                "version": active.version,
-                "generation": active.generation,
+            snapshot = self._active_snapshot
+        return match_snapshot(snapshot, path)
+
+    def lookup_archived(self, path: str, archive: bool = False) -> dict:
+        """可选留档的试查：留档写盘成功后才随原结果返回编号。
+
+        结果、快照、留档三者取自同一瞬间的生效配置；写盘在 ``_lock`` 之外完成，
+        因此写盘期间普通试查和后台自动换版照常进行。写入失败抛 ArchiveError，
+        调用方应让当次请求报错（不会返回半个编号）。
+        """
+        with self._lock:
+            snapshot = self._active_snapshot
+            last_error = self._last_error
+        result = match_snapshot(snapshot, path)
+        if not result.get("available"):
+            result["reason"] = last_error or result["reason"]
+            return result
+        if not archive:
+            return result
+        if self._archive is None:
+            raise ArchiveError("lookup archive is not configured (CONFIG_ARCHIVE_FILE)")
+        info = self._archive.add(path, result, snapshot)
+        result = dict(result)
+        result["archive_id"] = info["id"]
+        result["archived_at"] = info["at"]
+        return result
+
+    def review_archive(self, archive_id: int, paths: list[str]) -> Optional[dict]:
+        """按留档编号复查：返回原试查结果，并用当时/当前配置逐路径匹配。
+
+        一批路径的“当前”结果必须先取同一份生效快照再逐条计算，
+        保证同一批面对的是同一份配置；当前没有生效配置时明确标记 unavailable。
+        """
+        if self._archive is None:
+            return None
+        record = self._archive.get(archive_id)
+        if record is None:
+            return None
+        with self._lock:
+            current_snapshot = self._active_snapshot
+        archived_config = record.get("config")
+        current_meta = (
+            {
+                "version": current_snapshot.get("version"),
+                "generation": current_snapshot.get("generation"),
             }
+            if current_snapshot
+            else None
+        )
+        return {
+            "id": record["id"],
+            "at": record["at"],
+            "original": record["result"],
+            "archived_config": (
+                {
+                    "version": archived_config.get("version"),
+                    "generation": archived_config.get("generation"),
+                }
+                if archived_config
+                else None
+            ),
+            "current_config": current_meta,
+            "paths": [
+                {
+                    "path": path,
+                    "archived": match_snapshot(archived_config, path),
+                    "current": match_snapshot(current_snapshot, path),
+                }
+                for path in paths
+            ],
+        }
+
+    def archive_summaries(self, limit: int = 20) -> list[dict]:
+        if self._archive is None:
+            return []
+        return self._archive.summaries(limit)
+
+    def archive_info(self) -> dict:
+        if self._archive is None:
+            return {"enabled": False}
+        return self._archive.info()
 
     def pause_state(self) -> dict:
         with self._lock:

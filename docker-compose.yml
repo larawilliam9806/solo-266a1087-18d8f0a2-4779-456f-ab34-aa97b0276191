@@ -10,8 +10,12 @@ services:
       CONFIG_POLL_INTERVAL: "0.2"
       CONFIG_VALIDATE_DELAY: "1.2"
       CONFIG_PROJECTED_DIR: /projection
+      # 试查留档（最近 100 条写入成功的记录），重启后仍在
+      CONFIG_ARCHIVE_FILE: /data/lookup-archives.jsonl
     volumes:
       - projection-data:/projection
+      # 留档单独一个数据卷：清理旧投影或重建容器都不影响已留档编号
+      - archive-data:/data
       # 配置源与切换工具挂进去，可用 docker compose exec 模拟换 ConfigMap
       - ./configs:/app/configs:ro
       - ./tools:/app/tools:ro
@@ -19,3 +23,4 @@ services:
 
 volumes:
   projection-data:
+  archive-data:
